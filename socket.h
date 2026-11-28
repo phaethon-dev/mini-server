@@ -3,6 +3,7 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #else
+#include <sys/select.h>
 #include <sys/socket.h> // socket, bind, listen, accept, send, recv, setsockopt
 #include <netinet/in.h> // sockaddr_in, INADDR_LOOPBACK
 #include <arpa/inet.h>  // htons, htonl
@@ -85,6 +86,7 @@ public:
     bool isValid() const {return handle_ != INVALID_SOCKET_HANDLE;} // Returns true if the socket is valid (not INVALID_SOCKET_HANDLE)
     bool bind(int port);
     bool listen(int backlog = 5);
+    bool waitReadable(int milliseconds);   // true if data or a new connection is waiting
     Socket accept();
     bool setReceiveTimeout(int milliseconds);
     bool setSendTimeout(int milliseconds);

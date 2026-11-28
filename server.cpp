@@ -8,6 +8,7 @@
 #include <sstream>
 #include <iomanip>
 #include <ctime>
+#include <csignal>
 #include "http.h"
 #include "socket.h"
 
@@ -17,6 +18,7 @@ static constexpr int MAX_PENDING_CONNECTIONS = 5;       // Number of pending con
 static constexpr int MAX_CLIENTS = 100;                 // Maximum number of concurrent clients
 static constexpr int MAX_REQUESTS_PER_CONNECTION = 100; // Maximum number of requests handleRequest can loop
 static std::atomic<int> activeClients{0};               // Atomic counter to track the number of active clients
+static std::atomic<bool> stopRequested{false};          // Set to true to stop the server loop
 static constexpr const char *DOCUMENT_ROOT = "public";  // Root directory for serving static files
 
 struct ClientCounter
@@ -36,6 +38,11 @@ void sendServerError(Socket &client)
     }
 }
 
+void onStopSignal(int)
+{
+    stopRequested = true;
+}
+
 void logRequest(const std::string &rawRequest, const HttpResponse &response,
                 std::chrono::steady_clock::duration elapsed)
 {
@@ -45,7 +52,8 @@ void logRequest(const std::string &rawRequest, const HttpResponse &response,
     for (std::size_t i = 0; i < lineEnd && sanitized.size() < 200; ++i)
     {
         unsigned char c = static_cast<unsigned char>(rawRequest[i]);
-        if (c == '"' || c == '\\') sanitized += '\\'; // write " as \" so it can't end the quoted field early (and \ as \\, so \" stays unambiguous)
+        if (c == '"' || c == '\\')
+            sanitized += '\\'; // write " as \" so it can't end the quoted field early (and \ as \\, so \" stays unambiguous)
         sanitized += (c >= 32 && c <= 126) ? static_cast<char>(c) : '?';
     }
 
@@ -91,7 +99,7 @@ void handleClient(Socket client)
             }
             const auto start = std::chrono::steady_clock::now();
             HttpResponse response = handleRequest(*requestOpt, DOCUMENT_ROOT);
-            if (loop == MAX_REQUESTS_PER_CONNECTION - 1)
+            if (loop == MAX_REQUESTS_PER_CONNECTION - 1 || stopRequested)
             {
                 response.headers["Connection"] = "close";
             }
@@ -104,7 +112,7 @@ void handleClient(Socket client)
             if (!responseKeepsAlive(response))
             {
                 return;
-            }     
+            }
         }
     }
     catch (const std::exception &e)
@@ -144,9 +152,15 @@ int main()
         return 1;
     }
     std::cout << "Server is listening on port " << PORT << "..." << std::endl;
+    std::signal(SIGINT, onStopSignal);
+    std::signal(SIGTERM, onStopSignal);
     // Main server loop: accept connections and handle requests
-    while (true)
+    while (!stopRequested)
     {
+        if (!serverSocket.waitReadable(500))
+        {
+            continue;
+        }
         Socket clientSocket = serverSocket.accept();
         if (!clientSocket.isValid())
         {
@@ -168,6 +182,21 @@ int main()
             std::cerr << "Failed to create thread for client: " << e.what() << std::endl;
             activeClients--;
         }
+    }
+    std::cout << "Shutting down..." << std::endl;
+    serverSocket.close();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (activeClients > 0 && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    if (activeClients > 0)
+    {
+        std::cout << "Stopped with " << activeClients.load() << " client(s) still connected" << std::endl;
+    }
+    else
+    {
+        std::cout << "Stopped cleanly." << std::endl;
     }
     return 0;
 }
