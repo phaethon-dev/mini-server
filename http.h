@@ -38,6 +38,7 @@ std::optional<std::string> readFile(const std::filesystem::path &root); // retur
 bool responseKeepsAlive(const HttpResponse &response);
 HttpResponse handleRequest(const std::string &raw, const std::string &documentRoot);
 std::string formatHttpDate(std::time_t time);   // formatHttpDate(0) == "Thu, 01 Jan 1970 00:00:00 GMT"
+std::string formatLogTime(std::time_t time);    // formatLogTime(0) == "1970-01-01T00:00:00Z"
 // parseHttpDate("Thu, 01 Jan 1970 00:00:00 GMT") == 0
 // parseHttpDate("garbage") == std::nullopt
 std::optional<std::time_t> parseHttpDate(const std::string &text);

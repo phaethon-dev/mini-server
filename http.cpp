@@ -426,23 +426,38 @@ HttpResponse handleRequest(const std::string &raw, const std::string &documentRo
     return response;
 }
 
+namespace
+{
+    // Formats a moment in UTC with a strftime format; shared by the date functions below.
+    // Returns "" if the time can't be converted.
+    std::string formatUtc(std::time_t time, const char *format)
+    {
+        std::tm parts{};
+#ifdef _WIN32
+        const bool converted = gmtime_s(&parts, &time) == 0;
+#else
+        const bool converted = gmtime_r(&time, &parts) != nullptr;
+#endif
+        if (!converted)
+        {
+            return "";
+        }
+        char buffer[64];
+        std::size_t length = std::strftime(buffer, sizeof(buffer), format, &parts);
+        return std::string(buffer, length);
+    }
+}
+
 std::string formatHttpDate(std::time_t time)
 {
-    std::tm parts{};
-#ifdef _WIN32
-    const bool converted = gmtime_s(&parts, &time) == 0;
-
-#else
-    const bool converted = gmtime_r(&time, &parts) != nullptr;
-#endif
-    if (!converted)
-    {
-        return "";
-    }
-    char buffer[64];
     //%a is the day of the week, %d is the numerical day, %b is the month, %Y is the year, and %H:%M:%S is the 24 hour time
-    std::size_t length = std::strftime(buffer, sizeof(buffer), "%a, %d %b %Y %H:%M:%S GMT", &parts);
-    return std::string(buffer, length);
+    return formatUtc(time, "%a, %d %b %Y %H:%M:%S GMT");
+}
+
+std::string formatLogTime(std::time_t time)
+{
+    // ISO 8601 in UTC, for the access log: the Z means UTC
+    return formatUtc(time, "%Y-%m-%dT%H:%M:%SZ");
 }
 
 std::optional<std::time_t> parseHttpDate(const std::string &text)

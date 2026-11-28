@@ -2,6 +2,12 @@
 #include <thread>
 #include <atomic>
 #include <stdexcept>
+#include <chrono>
+#include <mutex>
+#include <algorithm>
+#include <sstream>
+#include <iomanip>
+#include <ctime>
 #include "http.h"
 #include "socket.h"
 
@@ -30,6 +36,35 @@ void sendServerError(Socket &client)
     }
 }
 
+void logRequest(const std::string &rawRequest, const HttpResponse &response,
+                std::chrono::steady_clock::duration elapsed)
+{
+    std::string sanitized;
+    sanitized.reserve(std::min<std::size_t>(rawRequest.size(), 200));
+    const std::size_t lineEnd = std::min(rawRequest.find("\r\n"), rawRequest.size());
+    for (std::size_t i = 0; i < lineEnd && sanitized.size() < 200; ++i)
+    {
+        unsigned char c = static_cast<unsigned char>(rawRequest[i]);
+        if (c == '"' || c == '\\') sanitized += '\\'; // write " as \" so it can't end the quoted field early (and \ as \\, so \" stays unambiguous)
+        sanitized += (c >= 32 && c <= 126) ? static_cast<char>(c) : '?';
+    }
+
+    const std::size_t bytes = response.omitBody ? 0 : response.body.size();
+    const double milliseconds =
+        std::chrono::duration<double, std::milli>(elapsed).count();
+
+    const std::string time = formatLogTime(std::time(nullptr));
+
+    std::ostringstream line;
+    line << time << " \"" << sanitized << "\" " << response.status << ' '
+         << bytes << ' ' << std::fixed << std::setprecision(1)
+         << milliseconds << "ms";
+
+    static std::mutex logMutex;
+    std::lock_guard<std::mutex> lock(logMutex);
+    std::cout << line.str() << std::endl;
+}
+
 void handleClient(Socket client)
 {
     ClientCounter clientCounter;
@@ -54,8 +89,9 @@ void handleClient(Socket client)
             {
                 return; // Failed to read request or request was too large
             }
+            const auto start = std::chrono::steady_clock::now();
             HttpResponse response = handleRequest(*requestOpt, DOCUMENT_ROOT);
-            if(loop == MAX_REQUESTS_PER_CONNECTION - 1)
+            if (loop == MAX_REQUESTS_PER_CONNECTION - 1)
             {
                 response.headers["Connection"] = "close";
             }
@@ -64,10 +100,11 @@ void handleClient(Socket client)
                 std::cerr << "Failed to send response: " << lastSocketError() << std::endl;
                 return;
             }
+            logRequest(*requestOpt, response, std::chrono::steady_clock::now() - start);
             if (!responseKeepsAlive(response))
             {
                 return;
-            }
+            }     
         }
     }
     catch (const std::exception &e)
