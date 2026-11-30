@@ -19,6 +19,13 @@ BUILD = build/$(PLATFORM)
 CXX      = g++
 CXXFLAGS = -std=c++17 -Wall -Wshadow -g -MMD -MP
 
+# Optional: build with sanitizers, e.g.  make all run SANITIZE=address,undefined
+SANITIZE ?=
+ifneq ($(SANITIZE),)
+    CXXFLAGS += -fsanitize=$(SANITIZE) -fno-sanitize-recover=all -fno-omit-frame-pointer
+    BUILD := $(BUILD)-sanitize
+endif
+
 # Shared code: every reusable .cpp goes in this list, and only this list
 LIB_OBJS = $(BUILD)/http.o $(BUILD)/socket.o
 LIB      = $(BUILD)/libserver.a
