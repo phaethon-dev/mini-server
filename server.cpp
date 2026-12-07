@@ -1,5 +1,4 @@
 #include <iostream>
-#include <thread>
 #include <atomic>
 #include <stdexcept>
 #include <chrono>
@@ -9,22 +8,19 @@
 #include <iomanip>
 #include <ctime>
 #include <csignal>
+#include <cstdlib>
 #include "http.h"
 #include "socket.h"
+#include "thread_pool.h"
 
 static constexpr int PORT = 8080;
-static constexpr int TIMEOUT = 5000;                    // Timeout in milliseconds
-static constexpr int MAX_PENDING_CONNECTIONS = 5;       // Number of pending connections that can be queued
-static constexpr int MAX_CLIENTS = 100;                 // Maximum number of concurrent clients
-static constexpr int MAX_REQUESTS_PER_CONNECTION = 100; // Maximum number of requests handleRequest can loop
-static std::atomic<int> activeClients{0};               // Atomic counter to track the number of active clients
-static std::atomic<bool> stopRequested{false};          // Set to true to stop the server loop
-static constexpr const char *DOCUMENT_ROOT = "public";  // Root directory for serving static files
-
-struct ClientCounter
-{
-    ~ClientCounter() { activeClients--; } // Decrement the active client count when a client is destroyed
-};
+static constexpr int TIMEOUT = 5000;                      // Timeout in milliseconds
+static constexpr int MAX_PENDING_CONNECTIONS = 5;         // Number of pending connections that can be queued
+static constexpr int MAX_REQUESTS_PER_CONNECTION = 100;   // Maximum number of requests handleRequest can loop
+static std::atomic<bool> stopRequested{false};            // Set to true to stop the server loop
+static constexpr const char *DOCUMENT_ROOT = "public";    // Root directory for serving static files
+static constexpr std::size_t WORKER_THREADS = 32;         // connections served at the same time
+static constexpr std::size_t MAX_QUEUED_CONNECTIONS = 64; // accepted, waiting for a free worker
 
 void sendServerError(Socket &client)
 {
@@ -75,7 +71,6 @@ void logRequest(const std::string &rawRequest, const HttpResponse &response,
 
 void handleClient(Socket client)
 {
-    ClientCounter clientCounter;
     try
     {
         // Drop clients that go silent
@@ -151,6 +146,7 @@ int main()
         std::cerr << "Failed to listen: " << lastSocketError() << std::endl;
         return 1;
     }
+    ThreadPool<Socket> pool(WORKER_THREADS, MAX_QUEUED_CONNECTIONS, handleClient);
     std::cout << "Server is listening on port " << PORT << "..." << std::endl;
     std::signal(SIGINT, onStopSignal);
     std::signal(SIGTERM, onStopSignal);
@@ -167,36 +163,19 @@ int main()
             std::cerr << "Failed to accept client connection: " << lastSocketError() << std::endl;
             continue;
         }
-        if (activeClients.load() >= MAX_CLIENTS)
+        if (!pool.submit(std::move(clientSocket)))
         {
-            std::cerr << "Maximum number of clients reached." << std::endl;
-            continue;
-        }
-        try
-        {
-            activeClients++;                                             // Increment the active client count before starting the thread
-            std::thread(handleClient, std::move(clientSocket)).detach(); // Handle each client in a separate thread
-        }
-        catch (const std::system_error &e)
-        {
-            std::cerr << "Failed to create thread for client: " << e.what() << std::endl;
-            activeClients--;
+            std::cerr << "Server busy, connection refused." << std::endl;
         }
     }
     std::cout << "Shutting down..." << std::endl;
     serverSocket.close();
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (activeClients > 0 && std::chrono::steady_clock::now() < deadline)
-    {
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-    if (activeClients > 0)
-    {
-        std::cout << "Stopped with " << activeClients.load() << " client(s) still connected" << std::endl;
-    }
-    else
+    const bool finished = pool.shutdown(std::chrono::steady_clock::now() + std::chrono::seconds(10));
+    if (finished)
     {
         std::cout << "Stopped cleanly." << std::endl;
+        return 0; // the pool's destructor joins the (now idle) workers
     }
-    return 0;
+    std::cout << "Stopped with connections still open after 10 seconds." << std::endl;
+    std::_Exit(0); // skip destructors: a stuck worker can't be joined.
 }
