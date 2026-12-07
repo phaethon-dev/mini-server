@@ -18,9 +18,9 @@ A small HTTP/1.1 static file server written in C++17 from raw sockets up, with n
 - **Clear error responses**: `400 Bad Request`, `404 Not Found`, `405 Method Not Allowed` (with the required `Allow` header), and `500 Internal Server Error`, each with a small HTML page.
 - **Robust networking**: requests that arrive in several pieces are reassembled, responses are sent completely even when the socket accepts only part at a time, and request headers are limited to 8 KB.
 - **Timeouts**: a client that goes silent for 5 seconds, or takes longer than 10 seconds to send its whole request, is disconnected. The second limit defends against slow-sending attacks such as Slowloris, which send just enough data to keep resetting a simple read timeout.
-- **Concurrent clients**: each connection is handled on its own thread, up to 100 at once. Further connections are turned away until a slot frees up, so a flood of connections cannot exhaust the server's memory.
+- **Concurrent clients**: a pool of 32 worker threads serves connections at the same time, and up to 64 more wait in a queue for a free worker. Beyond that, new connections are refused immediately and logged, so a flood of connections cannot exhaust the server's memory.
 - **Keep-alive**: an HTTP/1.1 connection carries up to 100 requests, including several sent back to back in one packet (pipelining), so a browser can load a page and its CSS, JavaScript, and images without reconnecting. The connection closes when the client asks, for HTTP/1.0, after an error, or when a request has a body.
-- **Fault isolation**: an unexpected error while handling one client is caught on that client's thread, logged, and answered with `500 Internal Server Error`, while every other connection keeps working.
+- **Fault isolation**: an unexpected error while handling one client is caught on the worker thread serving it, logged, and answered with `500 Internal Server Error`, while every other connection keeps working.
 - **Access log**: one line per request with the time (UTC), request line, status, body bytes sent, and how long the server took, for example `2026-11-28T21:28:14Z "GET /style.css HTTP/1.1" 200 745 0.3ms`. Visitor IP addresses are deliberately not logged.
 - **Graceful shutdown**: on `SIGTERM` (what `systemctl stop` sends) or Ctrl+C, the server stops accepting connections, lets requests in progress finish for up to 10 seconds, and logs whether it stopped cleanly.
 
@@ -46,11 +46,14 @@ make run                      # build and run every test program
 
 Each platform builds into its own folder, `build/windows/` or `build/linux/`, so both can be built from the same checkout without overwriting each other. `make clean` deletes the whole `build/` folder.
 
-On Linux, the tests can also be built with AddressSanitizer and UndefinedBehaviorSanitizer, which stop with an error at the first out-of-bounds access, use of freed memory, or undefined behavior such as signed overflow. These builds go to `build/linux-sanitize/`:
+On Linux, the tests can also be built with sanitizers, which stop with an error the moment a bug happens instead of letting it pass silently. AddressSanitizer and UndefinedBehaviorSanitizer catch out-of-bounds accesses, use of freed memory, and undefined behavior such as signed overflow; ThreadSanitizer catches data races, where two threads use the same memory without a lock. The two kinds cannot be combined in one build, and each combination builds into its own folder (`build/linux-address-undefined/`, `build/linux-thread/`), so switching between them never reuses objects compiled with different flags:
 
 ```
 make run SANITIZE=address,undefined
+make run SANITIZE=thread
 ```
+
+The MinGW toolchain on Windows does not include the sanitizer libraries, so these builds are Linux only (under WSL2, `wsl make run SANITIZE=thread`).
 
 Start the server from the project folder, then open <http://localhost:8080>. The server serves the demo site in `public/` and writes its access log to standard output. Stop it with Ctrl+C. Under WSL2, a server started in Linux can be opened from a browser in Windows at the same address.
 
@@ -75,9 +78,9 @@ Blocked paths return `404`, the same response as a file that does not exist, so 
 
 **Testable core, thin networking layer.** All decisions live in `handleRequest`, which takes the raw request text and returns a response without touching any sockets. The networking code in `server.cpp` only accepts connections, reads, calls the handler, and sends.
 
-**Return values instead of exceptions.** Expected outcomes such as a missing file or a malformed request are returned as values (`std::optional`, `HttpResponse`) rather than thrown, so every path through the code is visible. Exceptions are reserved for the truly unexpected, such as running out of memory, and each client thread catches them so that one failure cannot terminate the whole server.
+**Return values instead of exceptions.** Expected outcomes such as a missing file or a malformed request are returned as values (`std::optional`, `HttpResponse`) rather than thrown, so every path through the code is visible. Exceptions are reserved for the truly unexpected, such as running out of memory, and `handleClient` catches them so that one failure cannot terminate the whole server. This matters more inside a thread pool: an exception escaping a worker thread's function would end the entire process.
 
-**One thread per client, with a counted limit.** The main thread only accepts connections; each client is moved into its own detached thread, which owns the socket and closes it on exit. An atomic counter tracks active clients. The main thread increments it before starting a thread, so a sudden burst of connections cannot slip past the limit, and a small RAII guard in the client thread decrements it on every exit path, including errors.
+**A fixed pool of worker threads.** The main thread only accepts connections and hands each one to a `ThreadPool` (`thread_pool.h`): a set of worker threads started once, a queue, one mutex guarding the queue and counters, and two condition variables, one that wakes a sleeping worker when a connection arrives and one that tells shutdown when all work is done. A worker takes the connection out of the queue while holding the lock, then serves it with the lock released, so a slow client never blocks the other workers. `submit` refuses a connection when the queue is full; the refused `Socket` is destroyed inside `submit`, which closes it, so back-pressure needs no extra code. The pool is a template, `ThreadPool<Job>`: the server uses it with `Socket`, which can only be moved, and the tests use it with plain numbers and move-only `std::unique_ptr`, so the concurrency logic is tested without any networking. With blocking sockets each worker is tied to one connection for its whole lifetime, so the pool bounds the number of threads and removes the cost of creating one per visitor, but it does not let more connections be served at once; that would take non-blocking sockets and an event loop such as `epoll`.
 
 **Keep-alive only when it is safe.** One function decides whether a connection stays open, after the response is built, so every response states the decision in its `Connection` header and the server acts on that header alone. The connection is closed whenever the server cannot be sure where the next request begins: after a `400`, or when a request carries `Content-Length` or `Transfer-Encoding`. This server never reads request bodies, so an unread body would otherwise be parsed as the next request, which is how request smuggling attacks hide a second request inside the first. Bytes that arrive after the end of one request are kept in the `Socket` and used for the next. The same concern shapes `HEAD`: the body is still built so `Content-Length` is correct, then left out of the output by an `omitBody` flag, because any stray body bytes would be read by the client as the start of the next response.
 
@@ -90,11 +93,13 @@ Blocked paths return `404`, the same response as a file that does not exist, so 
 
 **A log that visitors cannot forge.** The request line comes from whoever is connecting, so before it is logged every byte outside printable ASCII becomes `?`, it is cut to 200 characters, and `"` and `\` are escaped as `\"` and `\\`. Without this, a request containing a line break could add a fake entry to the log, and terminal escape codes could change how the log looks to whoever reads it. Each line is built in full first and then written while holding a mutex, so lines from different client threads never interleave.
 
-**Stopping without cutting anyone off.** A signal can arrive at any instant, even in the middle of allocating memory or writing output, so the signal handler only sets an atomic flag. The main loop waits for new connections with `select()` and a 500 ms timeout instead of blocking in `accept()` forever, so it notices the flag; the signal also interrupts `select()`, so in practice it stops immediately. It then closes the listening socket, so new visitors are refused rather than left waiting, and waits for the active-client counter to reach zero, because client threads are detached and would be killed mid-response if `main` returned. Responses sent during shutdown carry `Connection: close`. The wait is capped at 10 seconds, so a very slow or hostile client cannot hold the shutdown open.
+**Stopping without cutting anyone off.** A signal can arrive at any instant, even in the middle of allocating memory or writing output, so the signal handler only sets an atomic flag. The main loop waits for new connections with `select()` and a 500 ms timeout instead of blocking in `accept()` forever, so it notices the flag; the signal also interrupts `select()`, so in practice it stops immediately. It then closes the listening socket, so new visitors are refused rather than left waiting, and asks the pool to finish: workers serve the connections already accepted, including queued ones, and the pool reports when nothing is running or waiting. Responses sent during shutdown carry `Connection: close`. The wait is capped at 10 seconds, so a very slow or hostile client cannot hold the shutdown open. If the deadline passes, the server ends with `std::_Exit`, which skips destructors on purpose: the pool's destructor would `join()` the stuck worker, and `join()` has no timeout.
 
 ## Tests
 
-Nine test programs with 328 assertions cover request parsing, response formatting, error pages, content types, percent-decoding, keep-alive decisions, `HEAD` requests, HTTP dates and conditional requests, and file serving, including fifteen path traversal attacks, seven of them percent-encoded. Run them with `mingw32-make run` on Windows or `make run` on Linux; all of them pass on both. GitHub Actions builds the project and runs every test on fresh Windows and Ubuntu machines after each push, so a change that breaks either platform shows up right away. A third job runs the same tests under AddressSanitizer and UndefinedBehaviorSanitizer, so memory errors and undefined behavior that a normal build would let pass silently fail the build instead.
+Ten test programs with 361 assertions cover request parsing, response formatting, error pages, content types, percent-decoding, keep-alive decisions, `HEAD` requests, HTTP dates and conditional requests, file serving, including fifteen path traversal attacks, seven of them percent-encoded, and the thread pool: every job runs exactly once, workers really run in parallel, a full queue refuses work, move-only jobs are never copied, and shutdown both finishes queued work promptly and gives up at its deadline. The pool tests wait for conditions instead of sleeping for fixed times, so they stay reliable on slow machines and under ThreadSanitizer. Run them with `mingw32-make run` on Windows or `make run` on Linux; all of them pass on both.
+
+GitHub Actions runs four jobs after each push, each on a fresh machine with a 10-minute limit so a hung test cannot block it for hours: the tests on Windows, on Ubuntu, on Ubuntu under AddressSanitizer and UndefinedBehaviorSanitizer, and on Ubuntu under ThreadSanitizer. A change that breaks either platform, or introduces a memory error, undefined behavior, or a data race that a normal build would let pass silently, fails the build.
 
 `test_public/` contains small files the tests serve. `test_secret.txt` sits outside that folder on purpose: it is a fake "secret" that the traversal tests try to reach, to prove they cannot. It contains no real data.
 
@@ -104,9 +109,10 @@ Nine test programs with 328 assertions cover request parsing, response formattin
 |---|---|
 | `http.h` / `http.cpp` | Request parsing, response building, content types, path resolution, and `handleRequest` |
 | `socket.h` / `socket.cpp` | The Windows and Linux socket differences, `WinsockSession`, and the move-only `Socket` class, which buffers bytes left over from one request for the next |
-| `server.cpp` | `main`, which accepts connections and handles shutdown, `handleClient`, which reads, handles, and sends each request on the client's own thread, and the access log |
+| `thread_pool.h` | `ThreadPool<Job>`, the fixed set of worker threads with a bounded queue and a deadline-limited shutdown |
+| `server.cpp` | `main`, which accepts connections, hands them to the thread pool, and handles shutdown, `handleClient`, which reads, handles, and sends each request on a worker thread, and the access log |
 | `*_test.cpp` | Test programs, found and run automatically by the Makefile |
-| `.github/workflows/ci.yml` | The GitHub Actions workflow that builds and tests on Windows and Linux, and under sanitizers on Linux |
+| `.github/workflows/ci.yml` | The GitHub Actions workflow that builds and tests on Windows and Linux, and under three sanitizers on Linux |
 | `deploy/` | Caddy and systemd configuration for running the server on a Linux machine |
 | `public/` | The demo site the server serves |
 | `test_public/`, `test_secret.txt` | Fixtures for the file-serving and traversal tests |
@@ -115,8 +121,8 @@ Nine test programs with 328 assertions cover request parsing, response formattin
 
 This is a learning project, not a production server.
 
-- An idle keep-alive connection holds one of the 100 client slots until it times out after 5 seconds. Browsers open up to six connections per site, so about 16 visitors can be connected at the same moment.
-- It uses one thread per client rather than a thread pool or asynchronous I/O, which is simple but would not scale to many thousands of connections.
+- An idle keep-alive connection keeps a worker busy until it times out after 5 seconds. Browsers open up to six connections per site, so with 32 workers about 5 visitors are served at the same moment, with more waiting briefly in the queue.
+- It uses blocking sockets, so each worker serves one connection at a time. Serving many thousands of connections at once would need non-blocking sockets and an event loop instead of a thread per active connection.
 - Only `GET` and `HEAD` are supported; other methods get `405 Method Not Allowed`.
 - Caching uses dates only: there are no `ETag` validators, and `If-Modified-Since` is accepted only in the standard date format, not the two obsolete formats RFC 9110 also allows.
 - It has been tested on Windows and on Linux (Ubuntu), but not on macOS.
