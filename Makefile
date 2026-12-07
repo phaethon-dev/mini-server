@@ -20,10 +20,11 @@ CXX      = g++
 CXXFLAGS = -std=c++17 -Wall -Wshadow -g -MMD -MP
 
 # Optional: build with sanitizers, e.g.  make all run SANITIZE=address,undefined
+comma := ,
 SANITIZE ?=
 ifneq ($(SANITIZE),)
     CXXFLAGS += -fsanitize=$(SANITIZE) -fno-sanitize-recover=all -fno-omit-frame-pointer
-    BUILD := $(BUILD)-sanitize
+    BUILD := $(BUILD)-$(subst $(comma),-,$(SANITIZE))
 endif
 
 # Shared code: every reusable .cpp goes in this list, and only this list

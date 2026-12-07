@@ -7,12 +7,14 @@ on:
 jobs:
   linux:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - run: make all run
 
   windows:
     runs-on: windows-latest
+    timeout-minutes: 10
     defaults:
       run:
         shell: msys2 {0}
@@ -26,6 +28,14 @@ jobs:
 
   linux-sanitizers:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - run: make all run SANITIZE=address,undefined
+        
+  linux-thread-sanitizer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: make all run SANITIZE=thread
