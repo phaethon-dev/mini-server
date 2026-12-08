@@ -1,0 +1,2 @@
+# Fuzz seeds are exact bytes (HTTP lines end in CR LF), so Git must never convert their line endings
+fuzz/seeds/** -text
