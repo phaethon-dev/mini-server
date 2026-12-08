@@ -28,7 +28,7 @@ ifneq ($(SANITIZE),)
 endif
 
 # Shared code: every reusable .cpp goes in this list, and only this list
-LIB_OBJS = $(BUILD)/http.o $(BUILD)/socket.o
+LIB_OBJS = $(BUILD)/http.o $(BUILD)/socket.o $(BUILD)/options.o
 LIB      = $(BUILD)/libserver.a
 
 # Programs: every *_test.cpp is found automatically and compiled into its own program; the linker will pull in only the pieces of the library that are needed

@@ -9,16 +9,16 @@
 #include <ctime>
 #include <csignal>
 #include <cstdlib>
+#include <filesystem>
 #include "http.h"
 #include "socket.h"
 #include "thread_pool.h"
+#include "options.h"
 
-static constexpr int PORT = 8080;
 static constexpr int TIMEOUT = 5000;                      // Timeout in milliseconds
 static constexpr int MAX_PENDING_CONNECTIONS = 5;         // Number of pending connections that can be queued
 static constexpr int MAX_REQUESTS_PER_CONNECTION = 100;   // Maximum number of requests handleRequest can loop
 static std::atomic<bool> stopRequested{false};            // Set to true to stop the server loop
-static constexpr const char *DOCUMENT_ROOT = "public";    // Root directory for serving static files
 static constexpr std::size_t WORKER_THREADS = 32;         // connections served at the same time
 static constexpr std::size_t MAX_QUEUED_CONNECTIONS = 64; // accepted, waiting for a free worker
 
@@ -69,7 +69,7 @@ void logRequest(const std::string &rawRequest, const HttpResponse &response,
     std::cout << line.str() << std::endl;
 }
 
-void handleClient(Socket client)
+void handleClient(Socket client, const std::string &root)
 {
     try
     {
@@ -93,7 +93,7 @@ void handleClient(Socket client)
                 return; // Failed to read request or request was too large
             }
             const auto start = std::chrono::steady_clock::now();
-            HttpResponse response = handleRequest(*requestOpt, DOCUMENT_ROOT);
+            HttpResponse response = handleRequest(*requestOpt, root);
             if (loop == MAX_REQUESTS_PER_CONNECTION - 1 || stopRequested)
             {
                 response.headers["Connection"] = "close";
@@ -122,8 +122,21 @@ void handleClient(Socket client)
     }
 }
 
-int main()
+int main(int argc, char *argv[])
 {
+    const std::optional<ServerOptions> options = parseArguments(argc, argv);
+    if (!options)
+    {
+        std::cerr << usageText();
+        return 2;
+    } else if (options->showHelp)
+    {
+        std::cout << usageText();
+        return 0;
+    } else if(!std::filesystem::is_directory(options->root)){   
+        std::cerr << "Error: The specified root directory '" << options->root << "' does not exist or is not a directory." << std::endl;
+        return 1;
+    }
     WinsockSession session;
     if (!session.isInitialized())
     {
@@ -136,7 +149,7 @@ int main()
         std::cerr << "Failed to create socket: " << lastSocketError() << std::endl;
         return 1;
     }
-    if (!serverSocket.bind(PORT))
+    if (!serverSocket.bind(options->port))
     {
         std::cerr << "Failed to bind socket: " << lastSocketError() << std::endl;
         return 1;
@@ -146,8 +159,10 @@ int main()
         std::cerr << "Failed to listen: " << lastSocketError() << std::endl;
         return 1;
     }
-    ThreadPool<Socket> pool(WORKER_THREADS, MAX_QUEUED_CONNECTIONS, handleClient);
-    std::cout << "Server is listening on port " << PORT << "..." << std::endl;
+    const std::string root = options->root;
+    ThreadPool<Socket> pool(WORKER_THREADS, MAX_QUEUED_CONNECTIONS,
+                        [root](Socket client) { handleClient(std::move(client), root); });
+    std::cout << "Server is listening on port " << options->port << "..." << std::endl;
     std::signal(SIGINT, onStopSignal);
     std::signal(SIGTERM, onStopSignal);
     // Main server loop: accept connections and handle requests
