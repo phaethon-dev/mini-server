@@ -8,9 +8,10 @@ A small HTTP/1.1 static file server written in C++17 from raw sockets up, with n
 
 - **Strict request parsing** that follows RFC 9112: exactly three request-line parts separated by single spaces, a version matching `HTTP/<digit>.<digit>`, `\r\n` line endings, and a required blank line after the headers.
 - **Header validation**: names may contain only letters, digits, and `-`; only spaces and tabs are trimmed from values; control characters and duplicate headers are rejected.
-- **Static file serving** from a `public` folder, sent byte for byte so images and other binary files arrive intact.
+- **Static file serving** from a folder (`public` by default), sent byte for byte so images and other binary files arrive intact.
+- **Command-line options**: `--port` and `--root` choose the port and the folder to serve, and `--help` prints usage. Invalid values such as `--port 80abc` or `--port 70000` are rejected with a clear message instead of being silently misread.
 - **Folder support**: requesting a folder serves its `index.html`.
-- **Content types** chosen from the file extension, case-insensitively: HTML, CSS, JavaScript, JSON, PNG, JPEG, GIF, plain text, and PDF, with `application/octet-stream` as the fallback.
+- **Content types** chosen from the file extension, case-insensitively: HTML, CSS, JavaScript (including `.mjs` modules), JSON, plain text, and PDF; PNG, JPEG, GIF, SVG, WebP, AVIF, and ICO images; WOFF and WOFF2 fonts; MP3 audio; and MP4 and WebM video. Anything else is sent as `application/octet-stream`, which browsers download instead of trying to display.
 - **Percent-decoding** of request paths, so `/my%20photo.jpg` serves `my photo.jpg`. Malformed escapes such as `%zz`, an encoded NUL byte (`%00`), and an encoded slash (`%2F`) are rejected with `400 Bad Request`.
 - **Path traversal protection** in two independent layers (see below).
 - **`GET` and `HEAD`**: a `HEAD` request gets exactly the headers `GET` would, including the real `Content-Length`, but no body, so a client can check whether a file exists and how large it is without downloading it.
@@ -57,6 +58,15 @@ The MinGW toolchain on Windows does not include the sanitizer libraries, so thes
 
 Start the server from the project folder, then open <http://localhost:8080>. The server serves the demo site in `public/` and writes its access log to standard output. Stop it with Ctrl+C. Under WSL2, a server started in Linux can be opened from a browser in Windows at the same address.
 
+To serve a different folder or use a different port:
+
+```
+./build/linux/server --root /path/to/site --port 9000
+./build/linux/server --help
+```
+
+An invalid option prints the usage text and exits with code 2, and a `--root` that is not an existing folder exits with code 1, so a mistake in a service file fails at startup instead of serving 404s.
+
 The server listens on `127.0.0.1` only, so it can be reached from this computer but not from other machines on the network.
 
 **Deploying.** `deploy/` holds the configuration for running it on a Linux server: a `Caddyfile` for [Caddy](https://caddyserver.com/), which faces the internet, provides HTTPS with automatic certificates, and forwards requests to the server on `127.0.0.1:8080`, and a systemd unit, `mini-server.service`, which starts the server at boot, runs it as a throwaway unprivileged user, and restarts it after a crash. Both were tested end to end, including a deliberate crash.
@@ -97,9 +107,25 @@ Blocked paths return `404`, the same response as a file that does not exist, so 
 
 ## Tests
 
-Ten test programs with 361 assertions cover request parsing, response formatting, error pages, content types, percent-decoding, keep-alive decisions, `HEAD` requests, HTTP dates and conditional requests, file serving, including fifteen path traversal attacks, seven of them percent-encoded, and the thread pool: every job runs exactly once, workers really run in parallel, a full queue refuses work, move-only jobs are never copied, and shutdown both finishes queued work promptly and gives up at its deadline. The pool tests wait for conditions instead of sleeping for fixed times, so they stay reliable on slow machines and under ThreadSanitizer. Run them with `mingw32-make run` on Windows or `make run` on Linux; all of them pass on both.
+Eleven test programs with 417 assertions cover request parsing, response formatting, error pages, content types, percent-decoding, keep-alive decisions, `HEAD` requests, HTTP dates and conditional requests, command-line options, file serving, including fifteen path traversal attacks, seven of them percent-encoded, and the thread pool: every job runs exactly once, workers really run in parallel, a full queue refuses work, move-only jobs are never copied, and shutdown both finishes queued work promptly and gives up at its deadline. The pool tests wait for conditions instead of sleeping for fixed times, so they stay reliable on slow machines and under ThreadSanitizer. Run them with `mingw32-make run` on Windows or `make run` on Linux; all of them pass on both.
 
-GitHub Actions runs four jobs after each push, each on a fresh machine with a 10-minute limit so a hung test cannot block it for hours: the tests on Windows, on Ubuntu, on Ubuntu under AddressSanitizer and UndefinedBehaviorSanitizer, and on Ubuntu under ThreadSanitizer. A change that breaks either platform, or introduces a memory error, undefined behavior, or a data race that a normal build would let pass silently, fails the build.
+**Fuzzing.** The tests check inputs someone thought of; a fuzzer tries the ones nobody did. Three [libFuzzer](https://llvm.org/docs/LibFuzzer.html) targets in `fuzz/` feed millions of generated inputs per minute to the code that handles untrusted text, guided by which branches each input reaches, and run under AddressSanitizer and UndefinedBehaviorSanitizer. Each one asserts properties that must hold for every input, not just that nothing crashes:
+
+- `fuzz_date`: any date `parseHttpDate` accepts formats back to exactly the same text.
+- `fuzz_decode`: `percentDecode` never makes its input longer, leaves text without `%` unchanged, and never creates a `/` or a NUL byte that was not already there.
+- `fuzz_request`: whatever bytes arrive, `handleRequest` answers with a status the server is designed to send, always sets `Connection` to `keep-alive` or `close` (and `close` after every `400`), and never returns the contents of `test_secret.txt`, which sits outside the folder being served.
+
+Each target starts from a few hand-written inputs in `fuzz/seeds/`. To check that the properties really catch bugs, each was run against deliberately broken copies of the code, such as one with both traversal layers removed; the fuzzer found the leak within seconds. Fuzzing needs clang and runs on Linux:
+
+```
+sudo apt install clang libclang-rt-dev   # once: the compiler and the libFuzzer runtime
+make fuzz                                # build every target and run each for 60 seconds
+make fuzz-request FUZZ_TIME=1800         # run one target for longer
+```
+
+Inputs that reach new code are saved in `build/fuzz/corpus-<name>/`, so each local run continues where the last one stopped.
+
+GitHub Actions runs five jobs after each push, each on a fresh machine with a 10-minute limit so a hung test cannot block it for hours: the tests on Windows, on Ubuntu, on Ubuntu under AddressSanitizer and UndefinedBehaviorSanitizer, and on Ubuntu under ThreadSanitizer, plus every fuzz target for one minute each. A change that breaks either platform, or introduces a memory error, undefined behavior, a data race, or a fuzzer failure that a normal build would let pass silently, fails the build. If a fuzzer fails, the input that triggered it is attached to the run as a download, so it can be reproduced locally.
 
 `test_public/` contains small files the tests serve. `test_secret.txt` sits outside that folder on purpose: it is a fake "secret" that the traversal tests try to reach, to prove they cannot. It contains no real data.
 
@@ -110,9 +136,12 @@ GitHub Actions runs four jobs after each push, each on a fresh machine with a 10
 | `http.h` / `http.cpp` | Request parsing, response building, content types, path resolution, and `handleRequest` |
 | `socket.h` / `socket.cpp` | The Windows and Linux socket differences, `WinsockSession`, and the move-only `Socket` class, which buffers bytes left over from one request for the next |
 | `thread_pool.h` | `ThreadPool<Job>`, the fixed set of worker threads with a bounded queue and a deadline-limited shutdown |
+| `options.h` / `options.cpp` | Command-line parsing (`--port`, `--root`, `--help`) and the usage text |
 | `server.cpp` | `main`, which accepts connections, hands them to the thread pool, and handles shutdown, `handleClient`, which reads, handles, and sends each request on a worker thread, and the access log |
 | `*_test.cpp` | Test programs, found and run automatically by the Makefile |
-| `.github/workflows/ci.yml` | The GitHub Actions workflow that builds and tests on Windows and Linux, and under three sanitizers on Linux |
+| `fuzz/` | The libFuzzer targets and their seed inputs |
+| `.gitattributes` | Keeps Git from changing line endings in the seed files, since HTTP requires `\r\n` |
+| `.github/workflows/ci.yml` | The GitHub Actions workflow that builds and tests on Windows and Linux, under three sanitizers on Linux, and runs the fuzzers |
 | `deploy/` | Caddy and systemd configuration for running the server on a Linux machine |
 | `public/` | The demo site the server serves |
 | `test_public/`, `test_secret.txt` | Fixtures for the file-serving and traversal tests |
