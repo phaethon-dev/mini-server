@@ -536,6 +536,16 @@ std::string mimeTypeFor(const std::string &path)
         {"gif", "image/gif"},
         {"txt", "text/plain"},
         {"pdf", "application/pdf"},
+        {"svg", "image/svg+xml"},
+        {"webp", "image/webp"},
+        {"avif", "image/avif"},
+        {"ico", "image/x-icon"},
+        {"woff2", "font/woff2"},
+        {"woff", "font/woff"},
+        {"mp3", "audio/mpeg"},
+        {"mp4", "video/mp4"},
+        {"webm", "video/webm"},
+        {"mjs", "text/javascript"},
         // Add more mappings as needed
     };
     auto mime = mimeTypes.find(extension);
