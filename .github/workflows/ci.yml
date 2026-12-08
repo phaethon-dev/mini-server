@@ -32,10 +32,23 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: make all run SANITIZE=address,undefined
-        
+
   linux-thread-sanitizer:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - run: make all run SANITIZE=thread
+
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y libclang-rt-18-dev
+      - run: make fuzz
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: fuzz-crashes
+          path: crash-*
