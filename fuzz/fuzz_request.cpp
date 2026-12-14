@@ -32,5 +32,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     {
         assert(connectionHeader == "close"); // property 4: if status is 400, the connection must be closed
     }
+    const std::string xContentTypeOptionsHeader = response.headers.count("X-Content-Type-Options") ? response.headers.at("X-Content-Type-Options") : "";
+    assert(xContentTypeOptionsHeader == "nosniff"); // property 5: X-Content-Type-Options header must be "nosniff"
+    const std::string xFrameOptionsHeader = response.headers.count("X-Frame-Options") ? response.headers.at("X-Frame-Options") : "";
+    assert(xFrameOptionsHeader == "DENY"); // property 6: X-Frame-Options header must be "DENY"
     return 0;
 }
