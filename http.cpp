@@ -202,7 +202,7 @@ namespace
     std::optional<std::time_t> lastModified(const fs::path &path)
     {
 #ifdef _WIN32
-        struct _stat64 info;                                   // an empty box for the file's details
+        struct _stat64 info; // an empty box for the file's details
         const int result = _wstat64(path.c_str(), &info);
 #else
         struct stat info;
@@ -494,6 +494,12 @@ HttpResponse makeResponse(int status, const std::string &reason,
     response.headers["Content-Type"] = contentType;
     // The "Connection: close" header is added to indicate that the server will close the connection after sending the response
     response.headers["Connection"] = "close";
+    if (contentType == "image/svg+xml")
+    {
+        response.headers["Content-Security-Policy"] = "script-src 'none'"; // an SVG can contain scripts; never run them.
+    }
+    response.headers["X-Content-Type-Options"] = "nosniff"; // Prevents browsers from MIME-sniffing the content type
+    response.headers["X-Frame-Options"] = "DENY";           // Prevents the page from being displayed in a frame or iframe
     response.body = body;
     return response;
 }

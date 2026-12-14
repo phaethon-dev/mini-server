@@ -70,6 +70,8 @@ void testExactOutput()
            "HTTP/1.1 404 Not Found\r\n"
            "Connection: close\r\n"
            "Content-Type: text/html\r\n"
+           "X-Content-Type-Options: nosniff\r\n"
+           "X-Frame-Options: DENY\r\n"
            "Content-Length: 48\r\n"
            "\r\n"
            "<html><body><h1>404 Not Found</h1></body></html>");
@@ -80,6 +82,8 @@ void testExactOutput()
            "Allow: GET, HEAD\r\n"
            "Connection: close\r\n"
            "Content-Type: text/html\r\n"
+           "X-Content-Type-Options: nosniff\r\n"
+           "X-Frame-Options: DENY\r\n"
            "Content-Length: 57\r\n"
            "\r\n"
            "<html><body><h1>405 Method Not Allowed</h1></body></html>");
