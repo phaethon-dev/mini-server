@@ -7,6 +7,7 @@
 #include <ctime>
 #include <cstddef>
 #include <functional>
+#include <fstream>
 
 struct HttpRequest
 {
@@ -40,6 +41,23 @@ struct HttpResponse
 
     // Hands the body to sendPiece, one piece at a time. Returns false if it couldn't all be read or sent.
     bool writeBody(const std::function<bool(const std::string &piece)> &sendPiece) const;
+};
+
+// Reads a response's body one piece at a time, remembering its place between calls
+class BodyReader
+{
+public:
+    explicit BodyReader(const HttpResponse &response);
+
+    // Puts the next piece in `piece`, or leaves it empty when the body is finished.
+    // Returns false if the file couldn't be read.
+    bool next(std::string &piece);
+
+private:
+    std::ifstream input_;
+    std::size_t remaining_ = 0; // bytes of the file still to read
+    std::string text_;          // a body that isn't a file
+    bool failed_ = false;
 };
 
 enum class RangeResult

@@ -338,6 +338,80 @@ namespace
     }
 }
 
+BodyReader::BodyReader(const HttpResponse &response)
+{
+    if (response.omitBody)
+    {
+        remaining_ = 0;
+        return;
+    }
+    if (response.file)
+    {
+        input_.open(response.file->path, std::ios::binary);
+        if (!input_) {
+            failed_ = true;
+            return;
+        }
+        input_.seekg(static_cast<std::streamoff>(response.file->first));
+        if (!input_) {
+            failed_ = true;
+            return;
+        }
+        remaining_ = response.file->length;
+    }
+    else
+    {
+        text_ = response.body;
+        remaining_ = text_.size();
+    }
+}
+
+bool BodyReader::next(std::string &piece)
+{
+    piece.clear();
+    if (failed_)
+    {
+        return false;
+    }
+    if (input_.is_open())
+    {
+        if (remaining_ == 0)
+        {
+            return true;
+        }
+
+        char buffer[64 * 1024];
+        const std::streamsize chunkSize = static_cast<std::streamsize>(
+            remaining_ < sizeof(buffer) ? remaining_ : sizeof(buffer));
+        input_.read(buffer, chunkSize);
+        const std::streamsize bytesRead = input_.gcount();
+        if (bytesRead <= 0)
+        {
+            failed_ = true;
+            return false;
+        }
+
+        piece.assign(buffer, static_cast<std::size_t>(bytesRead));
+        remaining_ -= static_cast<std::size_t>(bytesRead);
+        if (static_cast<std::size_t>(bytesRead) < static_cast<std::size_t>(chunkSize))
+        {
+            failed_ = true;
+            piece.clear();
+            return false;
+        }
+        return true;
+    }
+
+    if (remaining_ == 0)
+    {
+        return true;
+    }
+
+    piece = std::move(text_);
+    remaining_ = 0;
+    return true;
+}
+
 HttpResponse okResponse(const std::string &body, const std::string &contentType)
 {
     return makeResponse(200, "OK", contentType, body);
@@ -601,51 +675,23 @@ std::string mimeTypeFor(const std::string &path)
 // Hands the body to sendPiece, one piece at a time. Returns false if it couldn't all be read or sent.
 bool HttpResponse::writeBody(const std::function<bool(const std::string &piece)> &sendPiece) const
 {
-    if (omitBody)
+    BodyReader reader(*this);
+    std::string piece;
+    while (true)
     {
-        return true;
-    }
-    if (file)
-    {
-        std::ifstream input(file->path, std::ios::binary);
-        if (!input)
+        if (!reader.next(piece))
         {
-            return false;
+            return false; // the file couldn't be read
         }
-
-        input.seekg(static_cast<std::streamoff>(file->first));
-        if (!input)
+        if (piece.empty())
         {
-            return false;
+            return true; // finished
         }
-
-        std::size_t remaining = file->length;
-        const std::size_t BODY_PIECE_SIZE = 64 * 1024; // 64 KB
-        char buffer[BODY_PIECE_SIZE]; // 64 KB buffer for reading file pieces
-        while (remaining > 0)
+        if (!sendPiece(piece))
         {
-            const std::streamsize chunkSize = static_cast<std::streamsize>(
-                remaining < sizeof(buffer) ? remaining : sizeof(buffer));
-            input.read(buffer, chunkSize);
-            const std::streamsize bytesRead = input.gcount();
-            if (bytesRead <= 0)
-            {
-                return false;
-            }
-
-            if (!sendPiece(std::string(buffer, static_cast<std::size_t>(bytesRead))))
-            {
-                return false;
-            }
-            remaining -= static_cast<std::size_t>(bytesRead);
+            return false; // the visitor is gone
         }
-        return true;
     }
-    if (!body.empty() && !sendPiece(body))
-    {
-        return false;
-    }
-    return true;
 }
 
 std::size_t HttpResponse::contentLength() const
