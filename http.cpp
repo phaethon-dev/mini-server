@@ -1,15 +1,18 @@
 #include "http.h"
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <utility>
 #include <vector>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
-#include <sys/stat.h> // _wstat64 and struct _stat64
-#include <ctime>      // std::time_t
+#include <system_error> // std::errc
+#include <sys/stat.h>   // _wstat64 and struct _stat64
+#include <ctime>        // std::time_t
 #include <iomanip>
+#include <limits>
 
 namespace fs = std::filesystem;
 
@@ -33,6 +36,24 @@ namespace
     std::string trim(const std::string &text)
     {
         return leftTrim(rightTrim(text));
+    }
+
+    // Parses text made up only of digits. Returns nullopt for anything else.
+    // A number too big to store becomes the largest std::size_t, which is past the end of any file.
+    std::optional<std::size_t> parseByteNumber(const std::string &text)
+    {
+        std::size_t number = 0;
+        const char *end = text.data() + text.size();
+        auto [stoppedAt, error] = std::from_chars(text.data(), end, number);
+        if (error == std::errc::invalid_argument || stoppedAt != end)
+        {
+            return std::nullopt;
+        }
+        if (error == std::errc::result_out_of_range)
+        {
+            return std::numeric_limits<std::size_t>::max();
+        }
+        return number;
     }
 
     int hexCharToInt(char c)
@@ -239,6 +260,7 @@ namespace
             return notFound(); // File could not be read
         }
         HttpResponse response = okResponse(*fileContent, mimeTypeFor(resolvedPath->string()));
+        response.headers["Accept-Ranges"] = "bytes"; // Indicate that the server supports range requests
         const auto modifiedTime = lastModified(*resolvedPath);
         if (modifiedTime)
         {
@@ -254,6 +276,35 @@ namespace
                 response.status = 304;
                 response.reason = "Not Modified";
                 response.omitBody = true;
+            }
+        }
+        const auto rangeHeader = request.headers.find("range");
+        if (request.method == "GET" && response.status == 200 && rangeHeader != request.headers.end())
+        {
+            // If-Range: only join pieces of the exact same version. Unless its date matches the file's,
+            // send the whole file (this also covers an ETag, an unreadable date, or a file with no date)
+            const auto ifRangeHeader = request.headers.find("if-range");
+            if (ifRangeHeader != request.headers.end())
+            {
+                const auto ifRangeTime = parseHttpDate(ifRangeHeader->second);
+                if (!modifiedTime || !ifRangeTime || *ifRangeTime != *modifiedTime)
+                {
+                    return response;
+                }
+            }
+            // Handle Range header for partial content
+            const auto rangeDecision = decideRange(rangeHeader->second, fileContent->size());
+            if (rangeDecision.result == RangeResult::Partial)
+            {
+                response.status = 206;
+                response.reason = "Partial Content";
+                response.body = fileContent->substr(rangeDecision.first, rangeDecision.last - rangeDecision.first + 1);
+                response.headers["Content-Range"] = "bytes " + std::to_string(rangeDecision.first) + "-" + std::to_string(rangeDecision.last) + "/" + std::to_string(fileContent->size());
+            }
+            else if (rangeDecision.result == RangeResult::Unsatisfiable)
+            {
+                response = makeErrorResponse(416, "Range Not Satisfiable");
+                response.headers["Content-Range"] = "bytes */" + std::to_string(fileContent->size());
             }
         }
         return response;
@@ -581,6 +632,79 @@ std::string HttpResponse::toString() const
         result += body; // Append the body
     }
     return result;
+}
+
+RangeDecision decideRange(const std::string &value, std::size_t fileSize)
+{
+    // An empty file has no bytes to select, and fileSize - 1 below would wrap around
+    if (fileSize == 0)
+    {
+        return {RangeResult::Ignore, 0, 0};
+    }
+    // Check if the value starts with "bytes="
+    if (value.substr(0, 6) != "bytes=")
+    {
+        return {RangeResult::Ignore, 0, 0}; // Invalid range header format
+    }
+    // Extract the range specification after "bytes="
+    std::string rangeSpec = value.substr(6);
+    std::size_t dashPos = rangeSpec.find('-');
+    // Check if the dash is present
+    if (dashPos == std::string::npos)
+    {
+        return {RangeResult::Ignore, 0, 0}; // Invalid range header format
+    }
+    // Extract the first and last parts of the range specification
+    std::string firstPart = rangeSpec.substr(0, dashPos);
+    std::string lastPart = rangeSpec.substr(dashPos + 1);
+    if (firstPart.empty() && lastPart.empty())
+    {
+        return {RangeResult::Ignore, 0, 0}; // Invalid range header format
+    }
+    // Handle suffix byte range and normal byte range
+    if (firstPart.empty())
+    {
+        // Suffix byte range: "-N" means the last N bytes of the file
+        auto suffixLength = parseByteNumber(lastPart);
+        if (!suffixLength)
+        {
+            return {RangeResult::Ignore, 0, 0}; // Not a plain number
+        }
+        if (*suffixLength == 0)
+        {
+            return {RangeResult::Unsatisfiable, 0, 0}; // Invalid range: suffix length is zero
+        }
+        if (*suffixLength > fileSize)
+        {
+            return {RangeResult::Partial, 0, fileSize - 1}; // Return the whole file if suffix length exceeds file size
+        }
+        return {RangeResult::Partial, fileSize - *suffixLength, fileSize - 1}; // Return the last N bytes of the file
+    }
+    else
+    {
+        // Normal byte range: "N-M" means bytes N to M (inclusive)
+        auto parsedFirst = parseByteNumber(firstPart);
+        auto parsedLast = lastPart.empty() ? fileSize - 1 : parseByteNumber(lastPart);
+        if (!parsedFirst || !parsedLast)
+        {
+            return {RangeResult::Ignore, 0, 0}; // Not plain numbers
+        }
+        if (!lastPart.empty() && *parsedFirst > *parsedLast)
+        {
+            return {RangeResult::Unsatisfiable, 0, 0}; // Invalid range: first byte is greater than last byte
+        }
+        std::size_t firstByte = *parsedFirst;
+        std::size_t lastByte = *parsedLast;
+        if (firstByte > lastByte || firstByte >= fileSize)
+        {
+            return {RangeResult::Unsatisfiable, 0, 0}; // Invalid range: starts past the end of the file
+        }
+        if (lastByte >= fileSize)
+        {
+            lastByte = fileSize - 1; // Adjust last byte to be within file size
+        }
+        return {RangeResult::Partial, firstByte, lastByte}; // Return the specified byte range
+    }
 }
 
 std::optional<HttpRequest> parseHttpRequest(const std::string &raw)

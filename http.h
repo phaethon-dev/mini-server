@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <ctime>
+#include <cstddef>
 
 struct HttpRequest
 {
@@ -24,6 +25,22 @@ struct HttpResponse
 
     std::string toString() const;
 };
+
+enum class RangeResult
+{
+    Ignore,        // no usable range: send the whole file (200)
+    Partial,       // send bytes first..last (206)
+    Unsatisfiable  // starts past the end of the file (416)
+};
+
+struct RangeDecision
+{
+    RangeResult result = RangeResult::Ignore;
+    std::size_t first = 0; // only meaningful for Partial
+    std::size_t last = 0;  // included in the range
+};
+
+RangeDecision decideRange(const std::string &value, std::size_t fileSize);
 
 std::optional<HttpRequest> parseHttpRequest(const std::string &raw);
 

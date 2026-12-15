@@ -13,7 +13,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     // 2. call handleRequest on it
     const HttpResponse response = handleRequest(text, "test_public");
     // 3. assert that the response has a valid status code
-    static const int validStatusCodes[] = {200, 304, 400, 404, 405};
+    static const int validStatusCodes[] = {200, 206, 304, 400, 404, 405, 416};
     bool isValidStatusCode = false;
     for (int code : validStatusCodes)
     {
