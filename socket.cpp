@@ -80,9 +80,9 @@ bool Socket::waitReadable(int milliseconds)
     timeout.tv_sec = milliseconds / 1000;
     timeout.tv_usec = (milliseconds % 1000) * 1000;
 #ifdef _WIN32
-    const int highest = 0;                          // Windows ignores this argument
+    const int highest = 0; // Windows ignores this argument
 #else
-    const int highest = static_cast<int>(handle_) + 1;  // Linux: highest socket number + 1
+    const int highest = static_cast<int>(handle_) + 1; // Linux: highest socket number + 1
 #endif
     return ::select(highest, &readSet, nullptr, nullptr, &timeout) > 0;
 }
@@ -90,6 +90,9 @@ bool Socket::waitReadable(int milliseconds)
 Socket Socket::accept()
 {
     SocketHandle client = ::accept(handle_, nullptr, nullptr); // Accept a new connection, returns a new socket handle for the client
+    // Send small pieces at once instead of waiting for the previous one to be confirmed
+    const int enable = 1;
+    ::setsockopt(client, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&enable), sizeof(enable));
     return Socket(client);
 }
 

@@ -3,6 +3,7 @@
 #include <string>
 
 #include "http.h"
+#include "test_helpers.h"
 
 // The folder the tests serve files from. Paths are relative to the project folder,
 // which is where `mingw32-make run` runs the tests.
@@ -20,7 +21,7 @@ HttpResponse get(const std::string &path)
 // True if a response refuses the request and doesn't leak the secret file
 bool blocked(const HttpResponse &response)
 {
-    return response.status != 200 && response.body.find(SECRET) == std::string::npos;
+    return response.status != 200 && bodyOf(response).find(SECRET) == std::string::npos;
 }
 
 void testRequestErrors()
@@ -36,31 +37,31 @@ void testServingFiles()
     // "/" serves index.html
     HttpResponse index = get("/");
     assert(index.status == 200);
-    assert(index.body == "<html><body><h1>Test index</h1></body></html>");
+    assert(bodyOf(index) == "<html><body><h1>Test index</h1></body></html>");
     assert(index.headers.at("Content-Type") == "text/html");
 
     // A file by name, with its MIME type
     HttpResponse css = get("/style.css");
     assert(css.status == 200);
-    assert(css.body == "body { color: red; }");
+    assert(bodyOf(css) == "body { color: red; }");
     assert(css.headers.at("Content-Type") == "text/css");
 
     // A file in a subfolder
     HttpResponse readme = get("/docs/readme.txt");
     assert(readme.status == 200);
-    assert(readme.body == "hello from docs");
+    assert(bodyOf(readme) == "hello from docs");
     assert(readme.headers.at("Content-Type") == "text/plain");
 
     // A binary file is served byte for byte, including NUL bytes
     HttpResponse image = get("/images/pixel.png");
     assert(image.status == 200);
-    assert(image.body == std::string("\x89PNG\r\n\x1a\n\0\0\0\rIHDR", 16));
+    assert(bodyOf(image) == std::string("\x89PNG\r\n\x1a\n\0\0\0\rIHDR", 16));
     assert(image.headers.at("Content-Type") == "image/png");
 
     // A folder serves its own index.html
     HttpResponse blog = get("/blog/");
     assert(blog.status == 200);
-    assert(blog.body == "<html><body><h1>Blog index</h1></body></html>");
+    assert(bodyOf(blog) == "<html><body><h1>Blog index</h1></body></html>");
     assert(blog.headers.at("Content-Type") == "text/html");
 }
 
@@ -89,11 +90,11 @@ void testQueryStrings()
 {
     // A query string: ignore everything after "?"
     assert(get("/style.css?v=2").status == 200);                 // query string ignored
-    assert(get("/?page=1").body == get("/").body);               // the root, with a query
+    assert(bodyOf(get("/?page=1")) == bodyOf(get("/")));             // the root, with a query
     assert(get("/missing.html?x=1").status == 404);              // still missing
     assert(blocked(get("/../test_secret.txt?x=1")));             // traversal still blocked
 
-    assert(get("/index.html?file=../test_secret.txt").body.find(SECRET) == std::string::npos);
+    assert(bodyOf(get("/index.html?file=../test_secret.txt")).find(SECRET) == std::string::npos);
 }
 
 int main()

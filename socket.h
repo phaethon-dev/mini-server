@@ -3,6 +3,7 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #else
+#include <netinet/tcp.h>
 #include <sys/select.h>
 #include <sys/socket.h> // socket, bind, listen, accept, send, recv, setsockopt
 #include <netinet/in.h> // sockaddr_in, INADDR_LOOPBACK

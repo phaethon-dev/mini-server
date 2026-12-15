@@ -53,7 +53,7 @@ void logRequest(const std::string &rawRequest, const HttpResponse &response,
         sanitized += (c >= 32 && c <= 126) ? static_cast<char>(c) : '?';
     }
 
-    const std::size_t bytes = response.omitBody ? 0 : response.body.size();
+    const std::size_t bytes = response.omitBody ? 0 : response.contentLength();
     const double milliseconds =
         std::chrono::duration<double, std::milli>(elapsed).count();
 
@@ -98,9 +98,12 @@ void handleClient(Socket client, const std::string &root)
             {
                 response.headers["Connection"] = "close";
             }
-            if (!client.sendAll(response.toString()))
+            // Send the response headers and body to the client, logging the request afterward
+            if (!client.sendAll(response.headerText()) ||
+                !response.writeBody([&client](const std::string &piece)
+                                    { return client.sendAll(piece); }))
             {
-                std::cerr << "Failed to send response: " << lastSocketError() << std::endl;
+                std::cerr << "Failed to send response." << std::endl;
                 return;
             }
             logRequest(*requestOpt, response, std::chrono::steady_clock::now() - start);
@@ -129,11 +132,14 @@ int main(int argc, char *argv[])
     {
         std::cerr << usageText();
         return 2;
-    } else if (options->showHelp)
+    }
+    else if (options->showHelp)
     {
         std::cout << usageText();
         return 0;
-    } else if(!std::filesystem::is_directory(options->root)){   
+    }
+    else if (!std::filesystem::is_directory(options->root))
+    {
         std::cerr << "Error: The specified root directory '" << options->root << "' does not exist or is not a directory." << std::endl;
         return 1;
     }
@@ -161,7 +167,8 @@ int main(int argc, char *argv[])
     }
     const std::string root = options->root;
     ThreadPool<Socket> pool(WORKER_THREADS, MAX_QUEUED_CONNECTIONS,
-                        [root](Socket client) { handleClient(std::move(client), root); });
+                            [root](Socket client)
+                            { handleClient(std::move(client), root); });
     std::cout << "Server is listening on port " << options->port << "..." << std::endl;
     std::signal(SIGINT, onStopSignal);
     std::signal(SIGTERM, onStopSignal);

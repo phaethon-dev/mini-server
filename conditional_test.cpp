@@ -5,6 +5,7 @@
 #include <string>
 
 #include "http.h"
+#include "test_helpers.h"
 
 // The folder the tests serve files from (see handler_test.cpp)
 const std::string ROOT = "test_public";
@@ -117,7 +118,7 @@ void testNotModified()
 
     // Same headers as the 200, including the Content-Length of the cached file...
     assert(cached.headers == full.headers);
-    assert(cached.toString().find("Content-Length: " + std::to_string(full.body.size()) + "\r\n") != std::string::npos);
+    assert(cached.toString().find("Content-Length: " + std::to_string(bodyOf(full).size()) + "\r\n") != std::string::npos);
 
     // ...but nothing after the blank line
     assert(cached.toString().rfind("HTTP/1.1 304 Not Modified\r\n", 0) == 0);
@@ -143,7 +144,7 @@ void testComparesDates()
     assert(getIfModifiedSince("/style.css", formatHttpDate(fileTime + 86400)).status == 304);
 
     // A full 200 really does carry the body
-    assert(getIfModifiedSince("/style.css", formatHttpDate(fileTime - 1)).body == "body { color: red; }");
+    assert(bodyOf(getIfModifiedSince("/style.css", formatHttpDate(fileTime - 1))) == "body { color: red; }");
 }
 
 void testUnreadableDatesAreIgnored()
@@ -154,7 +155,7 @@ void testUnreadableDatesAreIgnored()
         HttpResponse response = getIfModifiedSince("/index.html", date);
         assert(response.status == 200);
         assert(!response.omitBody);
-        assert(response.body == send("GET", "/index.html").body);
+        assert(bodyOf(response) == "<html><body><h1>Test index</h1></body></html>");
     }
 }
 

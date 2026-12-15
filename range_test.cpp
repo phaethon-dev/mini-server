@@ -3,6 +3,7 @@
 #include <string>
 
 #include "http.h"
+#include "test_helpers.h"
 
 const std::string ROOT = "test_public";
 const std::string CSS = "body { color: red; }"; // test_public/style.css, 20 bytes
@@ -114,20 +115,20 @@ void testPartialContent()
     const HttpResponse first = get("/style.css", "Range: bytes=0-4\r\n");
     assert(first.status == 206);
     assert(first.reason == "Partial Content");
-    assert(first.body == "body ");
+    assert(bodyOf(first) == "body ");
     assert(header(first, "Content-Range") == "bytes 0-4/20");
     assert(header(first, "Content-Type") == "text/css");
     assert(first.toString().find("Content-Length: 5\r\n") != std::string::npos);
 
     const HttpResponse last = get("/style.css", "Range: bytes=-6\r\n");
     assert(last.status == 206);
-    assert(last.body == "red; }");
+    assert(bodyOf(last) == "red; }");
     assert(header(last, "Content-Range") == "bytes 14-19/20");
 
     // A range covering the whole file is still a 206
     const HttpResponse all = get("/style.css", "Range: bytes=0-\r\n");
     assert(all.status == 206);
-    assert(all.body == CSS);
+    assert(bodyOf(all) == CSS);
     assert(header(all, "Content-Range") == "bytes 0-19/20");
 }
 
@@ -142,7 +143,7 @@ void testRangeNotSatisfiable()
     // no body would leave the browser waiting for bytes that never come.
     assert(!response.omitBody);
     assert(header(response, "Content-Type") == "text/html");
-    assert(response.body.find("416") != std::string::npos);
+    assert(bodyOf(response).find("416") != std::string::npos);
     assert(response.headers.count("Last-Modified") == 0);
 }
 
@@ -150,7 +151,7 @@ void testIgnoredRangeSendsWholeFile()
 {
     const HttpResponse response = get("/style.css", "Range: bytes=abc\r\n");
     assert(response.status == 200);
-    assert(response.body == CSS);
+    assert(bodyOf(response) == CSS);
     assert(response.headers.count("Content-Range") == 0);
 }
 
@@ -188,7 +189,7 @@ void testIfRange()
     // Same version as the piece the browser already has: send the range
     const HttpResponse same = get("/style.css", "Range: bytes=0-4\r\nIf-Range: " + fileDate + "\r\n");
     assert(same.status == 206);
-    assert(same.body == "body ");
+    assert(bodyOf(same) == "body ");
 
     // Anything else: send the whole file, so pieces of two versions are never joined
     for (const std::string &other : {std::string("Thu, 01 Jan 2015 00:00:00 GMT"),  // the file changed since
@@ -198,7 +199,7 @@ void testIfRange()
     {
         const HttpResponse response = get("/style.css", "Range: bytes=0-4\r\nIf-Range: " + other + "\r\n");
         assert(response.status == 200);
-        assert(response.body == CSS);
+        assert(bodyOf(response) == CSS);
         assert(response.headers.count("Content-Range") == 0);
     }
 

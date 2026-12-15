@@ -3,6 +3,7 @@
 #include <string>
 
 #include "http.h"
+#include "test_helpers.h"
 
 // The folder the tests serve files from (see handler_test.cpp)
 const std::string ROOT = "test_public";
@@ -68,13 +69,14 @@ void testHeadMatchesGet()
     // ...the body is known (so Content-Length is right), just not sent
     assert(head.omitBody);
     assert(!get.omitBody);
-    assert(head.body == get.body);
+    assert(head.contentLength() == get.contentLength());
 
     // On the wire: identical up to the blank line, and nothing after it
     std::string getText = get.toString();
     std::string headText = head.toString();
     assert(endsWith(headText, "\r\n\r\n"));
-    assert(getText == headText + get.body);
+    const std::string page = "<html><body><h1>Test index</h1></body></html>";
+    assert(getText == headText + page);
 }
 
 void testHeadOnOtherFiles()

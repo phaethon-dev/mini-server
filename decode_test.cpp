@@ -4,6 +4,7 @@
 #include <string>
 
 #include "http.h"
+#include "test_helpers.h"
 
 // The folder the tests serve files from (see handler_test.cpp)
 const std::string ROOT = "test_public";
@@ -20,7 +21,7 @@ HttpResponse get(const std::string &path)
 // True if a response refuses the request and doesn't leak the secret file
 bool blocked(const HttpResponse &response)
 {
-    return response.status != 200 && response.body.find(SECRET) == std::string::npos;
+    return response.status != 200 && bodyOf(response).find(SECRET) == std::string::npos;
 }
 
 // Shorthand: true if decoding fails
@@ -100,12 +101,12 @@ void testHandlerDecodesPaths()
     // An encoded file name is served
     HttpResponse spaced = get("/hello%20world.txt");
     assert(spaced.status == 200);
-    assert(spaced.body == "hello with a space");
+    assert(bodyOf(spaced) == "hello with a space");
     assert(spaced.headers.at("Content-Type") == "text/plain");
 
     // An encoded '.' is just a '.'
     assert(get("/index%2Ehtml").status == 200);
-    assert(get("/index%2Ehtml").body == get("/index.html").body);
+    assert(bodyOf(get("/index%2Ehtml")) == "<html><body><h1>Test index</h1></body></html>");
 
     // '+' is not a space, so this file doesn't exist
     assert(get("/hello+world.txt").status == 404);

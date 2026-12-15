@@ -254,12 +254,14 @@ namespace
         {
             return notFound(); // File not found or path traversal attempt
         }
-        auto fileContent = readFile(*resolvedPath);
-        if (!fileContent)
+        std::error_code sizeError;
+        const auto fileSize = static_cast<std::size_t>(fs::file_size(*resolvedPath, sizeError));
+        if (sizeError || !std::ifstream(*resolvedPath, std::ios::binary))
         {
-            return notFound(); // File could not be read
+            return notFound(); // File could not be opened or read
         }
-        HttpResponse response = okResponse(*fileContent, mimeTypeFor(resolvedPath->string()));
+        HttpResponse response = makeResponse(200, "OK", mimeTypeFor(resolvedPath->string()), "");
+        response.file = FileBody{*resolvedPath, 0, fileSize};
         response.headers["Accept-Ranges"] = "bytes"; // Indicate that the server supports range requests
         const auto modifiedTime = lastModified(*resolvedPath);
         if (modifiedTime)
@@ -293,18 +295,18 @@ namespace
                 }
             }
             // Handle Range header for partial content
-            const auto rangeDecision = decideRange(rangeHeader->second, fileContent->size());
+            const auto rangeDecision = decideRange(rangeHeader->second, fileSize);
             if (rangeDecision.result == RangeResult::Partial)
             {
                 response.status = 206;
                 response.reason = "Partial Content";
-                response.body = fileContent->substr(rangeDecision.first, rangeDecision.last - rangeDecision.first + 1);
-                response.headers["Content-Range"] = "bytes " + std::to_string(rangeDecision.first) + "-" + std::to_string(rangeDecision.last) + "/" + std::to_string(fileContent->size());
+                response.file = FileBody{*resolvedPath, rangeDecision.first, rangeDecision.last - rangeDecision.first + 1};
+                response.headers["Content-Range"] = "bytes " + std::to_string(rangeDecision.first) + "-" + std::to_string(rangeDecision.last) + "/" + std::to_string(fileSize);
             }
             else if (rangeDecision.result == RangeResult::Unsatisfiable)
             {
                 response = makeErrorResponse(416, "Range Not Satisfiable");
-                response.headers["Content-Range"] = "bytes */" + std::to_string(fileContent->size());
+                response.headers["Content-Range"] = "bytes */" + std::to_string(fileSize);
             }
         }
         return response;
@@ -428,24 +430,6 @@ std::optional<std::filesystem::path> resolvePath(const std::filesystem::path &ro
         return std::nullopt; // The resolved path is not a regular file
     }
     return canonicalPath;
-}
-
-std::optional<std::string> readFile(const std::filesystem::path &root)
-{
-    std::ifstream file(root, std::ios::binary);
-    if (!file)
-    {
-        return std::nullopt;
-    }
-
-    std::ostringstream buffer;
-    buffer << file.rdbuf();
-    if (file.bad())
-    {
-        return std::nullopt;
-    }
-
-    return buffer.str();
 }
 
 bool responseKeepsAlive(const HttpResponse &response)
@@ -613,24 +597,85 @@ std::string mimeTypeFor(const std::string &path)
     return "application/octet-stream"; // Default MIME type for unknown extensions
 }
 
-std::string HttpResponse::toString() const
+// Hands the body to sendPiece, one piece at a time. Returns false if it couldn't all be read or sent.
+bool HttpResponse::writeBody(const std::function<bool(const std::string &piece)> &sendPiece) const
+{
+    if (omitBody)
+    {
+        return true;
+    }
+    if (file)
+    {
+        std::ifstream input(file->path, std::ios::binary);
+        if (!input)
+        {
+            return false;
+        }
+
+        input.seekg(static_cast<std::streamoff>(file->first));
+        if (!input)
+        {
+            return false;
+        }
+
+        std::size_t remaining = file->length;
+        const std::size_t BODY_PIECE_SIZE = 64 * 1024; // 64 KB
+        char buffer[BODY_PIECE_SIZE]; // 64 KB buffer for reading file pieces
+        while (remaining > 0)
+        {
+            const std::streamsize chunkSize = static_cast<std::streamsize>(
+                remaining < sizeof(buffer) ? remaining : sizeof(buffer));
+            input.read(buffer, chunkSize);
+            const std::streamsize bytesRead = input.gcount();
+            if (bytesRead <= 0)
+            {
+                return false;
+            }
+
+            if (!sendPiece(std::string(buffer, static_cast<std::size_t>(bytesRead))))
+            {
+                return false;
+            }
+            remaining -= static_cast<std::size_t>(bytesRead);
+        }
+        return true;
+    }
+    if (!body.empty() && !sendPiece(body))
+    {
+        return false;
+    }
+    return true;
+}
+
+std::size_t HttpResponse::contentLength() const
+{
+    // Returns the size of the body, whether it comes from the body string or from a file
+    return file ? file->length : body.size();
+}
+
+std::string HttpResponse::headerText() const
 {
     std::string result = "HTTP/1.1 " + std::to_string(status) + " " + reason + "\r\n";
     for (const auto &header : headers)
     {
         if (toLowerCase(header.first) == "content-length")
         {
-            continue; // toString always writes its own, calculated Content-Length
+            continue; // Header text always writes its own calculated Content-Length
         }
-
         result += header.first + ": " + header.second + "\r\n";
     }
-    result += "Content-Length: " + std::to_string(body.size()) + "\r\n";
-    result += "\r\n"; // End of headers
-    if (!omitBody)
-    {
-        result += body; // Append the body
-    }
+    result += "Content-Length: " + std::to_string(contentLength()) + "\r\n";
+    result += "\r\n";
+    return result;
+}
+
+std::string HttpResponse::toString() const
+{
+    std::string result = headerText();
+    writeBody([&result](const std::string &piece)
+              {
+        result += piece;
+        return true; });
     return result;
 }
 
