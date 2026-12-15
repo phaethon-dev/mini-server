@@ -15,6 +15,16 @@ namespace
         return ::setsockopt(handle, SOL_SOCKET, option,
                             reinterpret_cast<const char *>(&timeout), sizeof(timeout)) != SOCKET_ERROR_RESULT;
     }
+
+    // True if the last call failed only because it would have had to wait
+    bool lastCallWouldBlock()
+    {
+#ifdef _WIN32
+        return WSAGetLastError() == WSAEWOULDBLOCK;
+#else
+        return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+#endif
+    }
 }
 
 // Move constructor, transfers ownership of the socket handle from another Socket
@@ -91,6 +101,10 @@ Socket Socket::accept()
 {
     SocketHandle client = ::accept(handle_, nullptr, nullptr); // Accept a new connection, returns a new socket handle for the client
     // Send small pieces at once instead of waiting for the previous one to be confirmed
+    if (client == INVALID_SOCKET_HANDLE)
+    {
+        return Socket(client);
+    }
     const int enable = 1;
     ::setsockopt(client, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&enable), sizeof(enable));
     return Socket(client);
@@ -164,5 +178,69 @@ void Socket::close()
         ::close(handle_);
 #endif
         handle_ = INVALID_SOCKET_HANDLE;
+    }
+}
+
+bool Socket::setNonBlocking()
+{
+#ifdef _WIN32
+    u_long enable = 1;
+    return ::ioctlsocket(handle_, FIONBIO, &enable) == 0;
+#else
+    const int flags = ::fcntl(handle_, F_GETFL, 0);
+    return flags != -1 && ::fcntl(handle_, F_SETFL, flags | O_NONBLOCK) != -1;
+#endif
+}
+
+IoResult Socket::receiveSome(std::string &data)
+{
+    data.clear();
+    char buffer[1024];
+    int received = ::recv(handle_, buffer, sizeof(buffer), 0);
+    if (received > 0)
+    {
+        data.append(buffer, static_cast<std::size_t>(received));
+        return IoResult::Done;
+    }
+    else if (received == 0)
+    {
+        return IoResult::Closed; // the client disconnected
+    }
+    else
+    {
+        if (lastCallWouldBlock())
+        {
+            return IoResult::WouldBlock; // nothing to read right now
+        }
+        else
+        {
+            return IoResult::Closed; // an error occurred
+        }
+    }
+}
+
+IoResult Socket::sendSome(const std::string &data, std::size_t &count)
+{
+    count = 0;
+    int sent = ::send(handle_, data.data(), static_cast<int>(data.size()), SEND_FLAGS);
+    if (sent > 0)
+    {
+        count = static_cast<std::size_t>(sent);
+        return IoResult::Done;
+    }
+    else if (sent == 0)
+    {
+        return IoResult::Closed; // the client disconnected
+    }
+    else
+    {
+        if (lastCallWouldBlock())
+        {
+            return IoResult::WouldBlock; // nothing can be sent right now
+        }
+        else
+        {
+            return IoResult::Closed; // an error occurred
+        }
     }
 }
