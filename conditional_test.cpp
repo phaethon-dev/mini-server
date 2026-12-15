@@ -138,10 +138,12 @@ void testComparesDates()
     assert(getIfModifiedSince("/style.css", formatHttpDate(fileTime - 1)).status == 200);
     assert(getIfModifiedSince("/style.css", "Thu, 01 Jan 1970 00:00:00 GMT").status == 200);
 
-    // Same time or later: not modified since then
+    // Exactly the same date: the browser has this version
     assert(getIfModifiedSince("/style.css", formatHttpDate(fileTime)).status == 304);
-    assert(getIfModifiedSince("/style.css", formatHttpDate(fileTime + 1)).status == 304);
-    assert(getIfModifiedSince("/style.css", formatHttpDate(fileTime + 86400)).status == 304);
+
+    // The browser's copy is newer, because an older file was put back: send that one
+    assert(getIfModifiedSince("/style.css", formatHttpDate(fileTime + 1)).status == 200);
+    assert(getIfModifiedSince("/style.css", formatHttpDate(fileTime + 86400)).status == 200);
 
     // A full 200 really does carry the body
     assert(bodyOf(getIfModifiedSince("/style.css", formatHttpDate(fileTime - 1))) == "body { color: red; }");
@@ -161,18 +163,19 @@ void testUnreadableDatesAreIgnored()
 
 void testOnlyWhereA200WouldBe()
 {
-    const std::string farFuture = "If-Modified-Since: Fri, 01 Jan 2100 00:00:00 GMT\r\n";
+    const std::string sameDate =
+        "If-Modified-Since: " + headerOf(send("GET", "/index.html"), "Last-Modified") + "\r\n";
 
     // HEAD answers 304 the same way
-    HttpResponse head = send("HEAD", "/index.html", farFuture);
+    HttpResponse head = send("HEAD", "/index.html", sameDate);
     assert(head.status == 304);
     assert(head.omitBody);
 
     // Errors stay errors, whatever the header says
-    assert(send("GET", "/missing.html", farFuture).status == 404);
-    assert(send("GET", "/../test_secret.txt", farFuture).status == 404);
-    assert(send("GET", "/%zz", farFuture).status == 400);
-    assert(send("POST", "/index.html", farFuture).status == 405);
+    assert(send("GET", "/missing.html", sameDate).status == 404);
+    assert(send("GET", "/../test_secret.txt", sameDate).status == 404);
+    assert(send("GET", "/%zz", sameDate).status == 400);
+    assert(send("POST", "/index.html", sameDate).status == 405);
 }
 
 int main()

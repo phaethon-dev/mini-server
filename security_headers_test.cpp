@@ -37,7 +37,7 @@ void testEveryStatus()
     assert(ok.status == 200);
     assert(hasCommonHeaders(ok));
 
-    const HttpResponse unchanged = send("GET", "/index.html", "If-Modified-Since: Thu, 01 Jan 2099 00:00:00 GMT\r\n");
+    const HttpResponse unchanged = send("GET", "/index.html", "If-Modified-Since: " + ok.headers.at("Last-Modified") + "\r\n");
     assert(unchanged.status == 304);
     assert(hasCommonHeaders(unchanged));
 

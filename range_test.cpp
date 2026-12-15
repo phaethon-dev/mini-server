@@ -175,8 +175,9 @@ void testHeadIgnoresRange()
 void testNotModifiedBeatsRange()
 {
     // If the browser's cached copy is still current, it needs no bytes at all
+    const std::string fileDate = header(get("/style.css"), "Last-Modified");
     const HttpResponse response =
-        get("/style.css", "If-Modified-Since: Thu, 01 Jan 2099 00:00:00 GMT\r\nRange: bytes=0-4\r\n");
+        get("/style.css", "If-Modified-Since: " + fileDate + "\r\nRange: bytes=0-4\r\n");
     assert(response.status == 304);
     assert(response.headers.count("Content-Range") == 0);
 }

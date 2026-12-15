@@ -2,9 +2,20 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utime.h> // utime and struct utimbuf
 #include "../http.h"
 
 const std::string SECRET = "TOP-SECRET-DO-NOT-SERVE";
+
+// Runs once, before any input. A 304 needs the file's exact date, which the fuzzer would never guess,
+// so give the file the same date as the seed conditional.txt.
+extern "C" int LLVMFuzzerInitialize(int *, char ***)
+{
+    const utimbuf times{1767225600, 1767225600}; // Thu, 01 Jan 2026 00:00:00 GMT
+    const int result = utime("test_public/index.html", &times);
+    assert(result == 0);
+    return 0;
+}
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {

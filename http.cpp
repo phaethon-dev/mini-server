@@ -268,12 +268,13 @@ namespace
         {
             response.headers["Last-Modified"] = formatHttpDate(*modifiedTime);
         }
-        // Conditional GET: has the file changed since the browser's cached copy?
+        // Conditional GET: is the browser's cached copy this exact version? Compared with ==, not <=,
+        // so a file replaced by an older copy of itself still counts as changed
         const auto ifModifiedSince = request.headers.find("if-modified-since");
         if (modifiedTime && ifModifiedSince != request.headers.end())
         {
             const auto cachedTime = parseHttpDate(ifModifiedSince->second);
-            if (cachedTime && *modifiedTime <= *cachedTime)
+            if (cachedTime && *modifiedTime == *cachedTime)
             {
                 response.status = 304;
                 response.reason = "Not Modified";
