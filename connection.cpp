@@ -1,10 +1,12 @@
 #include <utility>
+#include <exception>
+#include <iostream>
 #include "connection.h"
 
 const std::size_t MAX_REQUEST_BYTES = 8192;
 const std::size_t MAX_REQUESTS = 100;
 
-Connection::Connection(std::string root) : root_(std::move(root))
+Connection::Connection(std::string root, ResponseLogger logger) : root_(std::move(root)), logger_(logger)
 {
 }
 
@@ -48,6 +50,10 @@ void Connection::advance()
                 return;
             }
             body_.reset();
+            if (logger_)
+            {
+                logger_(request_, response_, std::chrono::steady_clock::now() - started_);
+            }
             if (closeAfterResponse_)
             {
                 finished_ = true;
@@ -68,26 +74,36 @@ bool Connection::startResponse()
     if (end == std::string::npos)
     {
         // if input_ has reached 8192 bytes, the request is too large: set finished_
-        if(input_.size() >= MAX_REQUEST_BYTES)
+        if (input_.size() >= MAX_REQUEST_BYTES)
         {
             finished_ = true;
         }
         return false; // wait for more bytes
     }
     // 2. Cut that request out, and leave whatever follows it for next time
-    const std::string request = input_.substr(0, end + 4);
+    request_ = input_.substr(0, end + 4);
     input_.erase(0, end + 4);
     // 3. Make the response
-    HttpResponse response = handleRequest(request, root_);
+    started_ = std::chrono::steady_clock::now();
+    try
+    {
+        response_ = handleRequest(request_, root_);
+    }
+    catch (const std::exception &e)
+    {
+        std::cerr << "Exception while handling a request: " << e.what() << std::endl;
+        response_ = makeErrorResponse(500, "Internal Server Error");
+        response_.headers["Connection"] = "close";
+    }
     requests_++;
     if (requests_ == MAX_REQUESTS)
     {
-        response.headers["Connection"] = "close";
+        response_.headers["Connection"] = "close";
     }
     // 4. Remember what to do once it has been sent
-    closeAfterResponse_ = !responseKeepsAlive(response);
+    closeAfterResponse_ = !responseKeepsAlive(response_);
     // 5. Headers first; advance() gets the body from body_ afterwards
-    output_ = response.headerText();
-    body_.emplace(response);
+    output_ = response_.headerText();
+    body_.emplace(response_);
     return true;
 }

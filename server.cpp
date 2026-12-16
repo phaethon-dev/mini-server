@@ -14,6 +14,7 @@
 #include "socket.h"
 #include "thread_pool.h"
 #include "options.h"
+#include "event_loop.h"
 
 static constexpr int TIMEOUT = 5000;                      // Timeout in milliseconds
 static constexpr int MAX_PENDING_CONNECTIONS = 5;         // Number of pending connections that can be queued
@@ -166,12 +167,22 @@ int main(int argc, char *argv[])
         return 1;
     }
     const std::string root = options->root;
-    ThreadPool<Socket> pool(WORKER_THREADS, MAX_QUEUED_CONNECTIONS,
-                            [root](Socket client)
-                            { handleClient(std::move(client), root); });
     std::cout << "Server is listening on port " << options->port << "..." << std::endl;
     std::signal(SIGINT, onStopSignal);
     std::signal(SIGTERM, onStopSignal);
+#ifdef __linux__
+    if (!runEventLoop(serverSocket, root, logRequest, stopRequested))
+    {
+        std::cerr << "Failed to start the event loop: " << lastSocketError() << std::endl;
+        return 1;
+    }
+    std::cout << "Stopped cleanly." << std::endl;
+    return 0;
+#else
+    ThreadPool<Socket> pool(WORKER_THREADS, MAX_QUEUED_CONNECTIONS,
+                            [root](Socket client)
+                            { handleClient(std::move(client), root); });
+
     // Main server loop: accept connections and handle requests
     while (!stopRequested)
     {
@@ -200,4 +211,5 @@ int main(int argc, char *argv[])
     }
     std::cout << "Stopped with connections still open after 10 seconds." << std::endl;
     std::_Exit(0); // skip destructors: a stuck worker can't be joined.
+#endif
 }
