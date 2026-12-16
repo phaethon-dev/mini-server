@@ -2,6 +2,7 @@
 #include <unordered_map>
 #include <utility>
 #include <chrono>
+#include <iostream>
 #include "event_loop.h"
 #include "epoll.h"
 #include "connection.h"
@@ -11,6 +12,8 @@ namespace
     using Clock = std::chrono::steady_clock;
     constexpr std::chrono::seconds SILENCE_LIMIT{5};  // no bytes moved in either direction
     constexpr std::chrono::seconds REQUEST_LIMIT{10}; // time to send one whole request
+    constexpr std::size_t MAX_VISITORS = 500;         // each can use two open files: the socket, and the file being sent
+    constexpr std::chrono::seconds STOP_LIMIT{10};
 
     // A visitor is a socket and its connection state
     struct Visitor
@@ -31,6 +34,11 @@ namespace
             if (!clientSocket.isValid())
             {
                 return; // nobody else is waiting
+            }
+            if (visitors.size() >= MAX_VISITORS)
+            {
+                std::cerr << "Server busy, connection refused." << std::endl;
+                continue; // clientSocket closes itself
             }
             const SocketHandle handle = clientSocket.handle(); // saved, because the socket is moved below
             if (clientSocket.setNonBlocking() && epoll.add(handle, true, false))
@@ -103,15 +111,43 @@ namespace
         const bool sending = !visitor.connection.output().empty();
         return epoll.change(visitor.socket.handle(), !sending, sending);
     }
+
+    void serveReady(const ReadySocket &ready, Epoll &epoll, Visitors &visitors)
+    {
+        auto it = visitors.find(ready.socket);
+        if (it != visitors.end())
+        {
+            if (!serve(it->second, epoll))
+            {
+                visitors.erase(it);
+            }
+        }
+    }
+
+    void askToFinish(Visitors &visitors)
+    {
+        for (auto it = visitors.begin(); it != visitors.end();)
+        {
+            it->second.connection.finishAndClose();
+            if (it->second.connection.finished())
+            {
+                it = visitors.erase(it); // this also closes the socket
+            }
+            else
+            {
+                ++it;
+            }
+        }
+    }
 }
 
-bool runEventLoop(Socket &listener, const std::string &root, const ResponseLogger &logger,
-                  const std::atomic<bool> &stop)
+LoopResult runEventLoop(Socket &listener, const std::string &root, const ResponseLogger &logger,
+                        const std::atomic<bool> &stop)
 {
     Epoll epoll;
     if (!epoll.isValid() || !listener.setNonBlocking() || !epoll.add(listener.handle(), true, false))
     {
-        return false;
+        return LoopResult::CouldNotStart;
     }
     Visitors visitors;
     Clock::time_point nextCheck = Clock::now() + std::chrono::seconds(1);
@@ -126,14 +162,7 @@ bool runEventLoop(Socket &listener, const std::string &root, const ResponseLogge
             }
             else
             {
-                auto it = visitors.find(ready.socket);
-                if (it != visitors.end())
-                {
-                    if (!serve(it->second, epoll))
-                    {
-                        visitors.erase(it);
-                    }
-                }
+                serveReady(ready, epoll, visitors);
             }
         }
         if (Clock::now() >= nextCheck)
@@ -142,7 +171,19 @@ bool runEventLoop(Socket &listener, const std::string &root, const ResponseLogge
             nextCheck = Clock::now() + std::chrono::seconds(1);
         }
     }
-    return true;
+    std::cout << "Shutting down..." << std::endl;
+    listener.close(); // new visitors are refused from here on
+    askToFinish(visitors);
+    const Clock::time_point deadline = Clock::now() + STOP_LIMIT;
+    while (!visitors.empty() && Clock::now() < deadline)
+    {
+        for (const ReadySocket &ready : epoll.wait(500))
+        {
+            serveReady(ready, epoll, visitors);
+        }
+        closeExpired(visitors);
+    }
+    return visitors.empty() ? LoopResult::StoppedCleanly : LoopResult::TimedOut;
 }
 
 #endif

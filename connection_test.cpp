@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -194,6 +195,55 @@ void testFileShortenedWhileSending()
     assert(rest.find("HTTP/1.1") == std::string::npos); // no second response inside the file
 }
 
+void testFinishAndClose()
+{
+    // Nothing is being sent: close straight away
+    Connection idle(ROOT);
+    idle.finishAndClose();
+    assert(idle.finished());
+
+    // The same after a complete response on a kept-alive connection
+    Connection answered(ROOT);
+    answered.receive(GET_CSS);
+    drain(answered);
+    assert(!answered.finished());
+    answered.finishAndClose();
+    assert(answered.finished());
+
+    // Halfway through a response: send the rest of it, but don't start the next one
+    Connection busy(ROOT);
+    busy.receive(GET_CSS + GET_CSS);
+    const std::string start = busy.output().substr(0, 10);
+    busy.sent(start.size());
+    busy.finishAndClose();
+    assert(!busy.finished());
+    assert(start + drain(busy) == expected(GET_CSS));
+    assert(busy.finished());
+}
+
+void testLogger()
+{
+    // Called once for each response, and only after its last byte has been sent
+    std::string log;
+    Connection connection(ROOT, [&log](const std::string &request, const HttpResponse &response,
+                                       std::chrono::steady_clock::duration elapsed)
+                          {
+                              assert(elapsed >= std::chrono::steady_clock::duration::zero());
+                              log += request.substr(0, request.find(" HTTP")) + " " + std::to_string(response.status) + "\n"; });
+    connection.receive(GET_CSS + "GET /missing HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert(log.empty());
+    const std::size_t firstSize = expected(GET_CSS).size();
+    for (std::size_t i = 1; i < firstSize; ++i)
+    {
+        connection.sent(1);
+    }
+    assert(log.empty()); // one byte is still to go
+    connection.sent(1);
+    assert(log == "GET /style.css 200\n");
+    drain(connection);
+    assert(log == "GET /style.css 200\nGET /missing 404\n");
+}
+
 int main()
 {
     testOneRequest();
@@ -205,6 +255,8 @@ int main()
     testHeadHasNoBody();
     testLargeFileStaysInPieces();
     testFileShortenedWhileSending();
+    testFinishAndClose();
+    testLogger();
 
     std::cout << "All tests passed!\n";
     return 0;

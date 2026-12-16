@@ -107,3 +107,10 @@ bool Connection::startResponse()
     body_.emplace(response_);
     return true;
 }
+
+void Connection::finishAndClose(){
+    closeAfterResponse_ = true;
+    if(!body_.has_value()){
+        finished_ = true;
+    }
+}

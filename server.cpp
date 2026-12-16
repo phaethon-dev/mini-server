@@ -17,7 +17,7 @@
 #include "event_loop.h"
 
 static constexpr int TIMEOUT = 5000;                      // Timeout in milliseconds
-static constexpr int MAX_PENDING_CONNECTIONS = 5;         // Number of pending connections that can be queued
+static constexpr int MAX_PENDING_CONNECTIONS = 128;       // Number of pending connections that can be queued
 static constexpr int MAX_REQUESTS_PER_CONNECTION = 100;   // Maximum number of requests handleRequest can loop
 static std::atomic<bool> stopRequested{false};            // Set to true to stop the server loop
 static constexpr std::size_t WORKER_THREADS = 32;         // connections served at the same time
@@ -171,12 +171,20 @@ int main(int argc, char *argv[])
     std::signal(SIGINT, onStopSignal);
     std::signal(SIGTERM, onStopSignal);
 #ifdef __linux__
-    if (!runEventLoop(serverSocket, root, logRequest, stopRequested))
+    const LoopResult result = runEventLoop(serverSocket, root, logRequest, stopRequested);
+    if (result == LoopResult::CouldNotStart)
     {
         std::cerr << "Failed to start the event loop: " << lastSocketError() << std::endl;
         return 1;
     }
-    std::cout << "Stopped cleanly." << std::endl;
+    if (result == LoopResult::StoppedCleanly)
+    {
+        std::cout << "Stopped cleanly." << std::endl;
+    }
+    else
+    {
+        std::cout << "Stopped with connections still open after 10 seconds." << std::endl;
+    }
     return 0;
 #else
     ThreadPool<Socket> pool(WORKER_THREADS, MAX_QUEUED_CONNECTIONS,

@@ -19,6 +19,7 @@ public:
     const std::string &output() const;      // bytes waiting to be sent (empty: nothing to send)
     void sent(std::size_t count);           // the first `count` bytes of output() were sent
     bool finished() const;                  // true: close the connection now
+    void finishAndClose();
 
 private:
     void advance();       // get as far as possible without waiting
